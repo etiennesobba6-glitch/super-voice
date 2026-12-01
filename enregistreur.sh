@@ -2,8 +2,10 @@
 # Enregistreur de voix sensible pour Termux
 # Usage :
 #   ./enregistreur.sh demarrer [nom]     -> lance l'enregistrement
-#   ./enregistreur.sh arreter [gain_dB]  -> arrête, puis amplifie et nettoie
-#   ./enregistreur.sh traiter fichier [gain_dB]  -> traite un fichier existant
+#   ./enregistreur.sh arreter [gain_dB] [rapide]  -> arrête, puis amplifie et nettoie
+#   ./enregistreur.sh traiter fichier [gain_dB] [rapide]  -> traite un fichier existant
+#   Par défaut le nettoyage du bruit est FORT (plus lent). Ajoute "rapide" pour un
+#   traitement plus léger et beaucoup plus rapide (utile pour les longs enregistrements).
 #   ./enregistreur.sh etat               -> indique si un enregistrement est en cours
 
 DOSSIER="$HOME/enregistrements"
@@ -34,26 +36,34 @@ demarrer() {
 traiter() {
   entree="$1"
   gain="${2:-6}"   # gain supplémentaire en dB (6 = environ x2)
+  mode="$3"        # "rapide" = nettoyage léger
   if [ ! -f "$entree" ]; then
     echo "Fichier introuvable : $entree"
     exit 1
   fi
   sortie="${entree%.m4a}_ok.m4a"
-  # 1. highpass : enlève les grondements graves (< 80 Hz)
-  # 2. afftdn   : réduit le bruit de fond
-  # 3. volume   : gain supplémentaire
-  # 4. acompressor : remonte les passages faibles (voix basse)
-  # 5. loudnorm : normalise le volume final
+  # 1. highpass/lowpass : garde seulement la plage utile de la voix (100 Hz - 7,5 kHz)
+  # 2. anlmdn  : réduction forte du bruit de fond (sauf en mode rapide)
+  # 3. afftdn  : réduction du bruit résiduel (souffle)
+  # 4. agate   : baisse le bruit dans les silences entre les phrases
+  # 5. volume + acompressor : amplifie et remonte la voix basse
+  # 6. loudnorm : normalise le volume final
+  if [ "$mode" = "rapide" ]; then
+    nettoyage="afftdn=nr=30:nf=-50:tn=1"
+  else
+    nettoyage="anlmdn=s=15:p=0.004:m=5,afftdn=nr=30:nf=-50:tn=1"
+  fi
+  echo "Traitement en cours (le mode fort peut prendre un moment)..."
   ffmpeg -y -loglevel error -i "$entree" \
-    -af "highpass=f=80,afftdn=nf=-25,volume=${gain}dB,acompressor=threshold=-30dB:ratio=4:attack=5:release=100:makeup=6,loudnorm=I=-16:TP=-1.5:LRA=11" \
-    -c:a aac -b:a 128k "$sortie"
+    -af "highpass=f=100,lowpass=f=7500,${nettoyage},agate=threshold=0.01:ratio=3:attack=10:release=300:range=0.1,volume=${gain}dB,acompressor=threshold=-30dB:ratio=4:attack=5:release=100:makeup=6,loudnorm=I=-16:TP=-1.5:LRA=11" \
+    -ar 44100 -c:a aac -b:a 128k "$sortie"
   echo "Fichier traité : $sortie"
 }
 
 arreter() {
   termux-microphone-record -q
   if [ -f "$DERNIER" ]; then
-    traiter "$(cat "$DERNIER")" "$1"
+    traiter "$(cat "$DERNIER")" "$1" "$2"
   else
     echo "Aucun enregistrement récent trouvé."
   fi
@@ -66,10 +76,10 @@ etat() {
 verifier
 case "$1" in
   demarrer) demarrer "$2" ;;
-  arreter)  arreter "$2" ;;
-  traiter)  traiter "$2" "$3" ;;
+  arreter)  arreter "$2" "$3" ;;
+  traiter)  traiter "$2" "$3" "$4" ;;
   etat)     etat ;;
   *)
-    echo "Usage : $0 {demarrer [nom] | arreter [gain_dB] | traiter fichier [gain_dB] | etat}"
+    echo "Usage : $0 {demarrer [nom] | arreter [gain_dB] [rapide] | traiter fichier [gain_dB] [rapide] | etat}"
     ;;
 esac
